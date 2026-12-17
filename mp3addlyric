@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+
+#!/usr/bin/env python3
+
+import sys
+import re
+from pathlib import Path
+from mutagen.id3 import ID3, ID3NoHeaderError, USLT
+
+BAR_WIDTH = 18
+
+
+def progress(percent, stage):
+    active = round(BAR_WIDTH * percent / 100)
+    bar = "━" * active + "─" * (BAR_WIDTH - active)
+    sys.stdout.write(f"\r[{bar}] {percent:3d}% {stage:<18}")
+    sys.stdout.flush()
+
+
+def main():
+    if len(sys.argv) != 3:
+        print('Usage: mp3addlyric "file.mp3" "lyrics.srt"')
+        return 1
+
+    mp3 = Path(sys.argv[1]).expanduser()
+    srt = Path(sys.argv[2]).expanduser()
+
+    try:
+        progress(5, "Checking files")
+
+        if not mp3.is_file() or not srt.is_file():
+            raise FileNotFoundError("MP3 or SRT file not found.")
+
+        progress(20, "Reading subtitles")
+        content = srt.read_text(encoding="utf-8-sig")
+
+        progress(40, "Cleaning lyrics")
+        lines = []
+
+        for line in content.splitlines():
+            line = line.strip()
+
+            if not line or re.fullmatch(r"\d+", line):
+                continue
+            if "-->" in line:
+                continue
+
+            line = re.sub(r"<[^>]*>", "", line)
+
+            if line:
+                lines.append(line)
+
+        lyrics = "\n".join(lines)
+
+        if not lyrics:
+            raise ValueError("No lyrics found in SRT.")
+
+        progress(60, "Reading MP3 tags")
+
+        try:
+            tags = ID3(mp3)
+        except ID3NoHeaderError:
+            tags = ID3()
+
+        progress(75, "Embedding lyrics")
+
+        tags.delall("USLT")
+        tags.add(USLT(
+            encoding=3,
+            lang="eng",
+            desc="",
+            text=lyrics
+        ))
+
+        progress(90, "Saving metadata")
+        tags.save(mp3, v2_version=3)
+
+        progress(100, "Complete")
+        print()
+
+        print(f"MP3: {mp3}")
+        print(f"Lyrics lines: {len(lines)}")
+        print("Existing metadata preserved.")
+        return 0
+
+    except Exception as error:
+        print()
+        print(f"ERROR: {error}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+

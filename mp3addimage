@@ -1,0 +1,184 @@
+#!/usr/bin/python3
+
+import argparse
+import mimetypes
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from mutagen.id3 import (
+    ID3, ID3NoHeaderError, TPE1, TIT2, APIC
+)
+
+
+def load_tags(path):
+    try:
+        return ID3(path)
+    except ID3NoHeaderError:
+        return ID3()
+
+
+def save_tags(path, tags):
+    tags.save(path, v2_version=3)
+
+
+def check_mp3(path):
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"MP3 not found: {path}")
+    return path
+
+
+def check_image(path):
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"Image not found: {path}")
+
+    mime = mimetypes.guess_type(path.name)[0]
+    if mime not in ("image/jpeg", "image/png"):
+        raise ValueError("Artwork must be a JPEG or PNG image.")
+
+    return path, mime
+
+
+def add_artist(args):
+    mp3 = check_mp3(args.mp3)
+    tags = load_tags(mp3)
+    tags.delall("TPE1")
+    tags.add(TPE1(encoding=3, text=args.artist))
+    save_tags(mp3, tags)
+    print(f"Artist updated: {args.artist}")
+
+
+def add_title(args):
+    mp3 = check_mp3(args.mp3)
+    tags = load_tags(mp3)
+    tags.delall("TIT2")
+    tags.add(TIT2(encoding=3, text=args.title))
+    save_tags(mp3, tags)
+    print(f"Title updated: {args.title}")
+
+
+def add_image(args):
+    mp3 = check_mp3(args.mp3)
+    image, mime = check_image(args.image)
+
+    tags = load_tags(mp3)
+
+    # Replace existing front-cover artwork only.
+    for frame in list(tags.getall("APIC")):
+        if frame.type == 3:
+            tags.delall("APIC:" + frame.HashKey)
+
+    tags.add(APIC(
+        encoding=3,
+        mime=mime,
+        type=3,
+        desc="Cover",
+        data=image.read_bytes()
+    ))
+
+    save_tags(mp3, tags)
+    print(f"Album artwork embedded: {image}")
+
+
+def recode(args):
+    source = check_mp3(args.mp3)
+
+    output_dir = source.parent / (
+        "recode-" + datetime.now().strftime("%H-%M-%S-%Y-%m-%d")
+    )
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    output = output_dir / source.name
+
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-y", "-i", str(source),
+        "-map", "0:a:0",
+        "-vn",
+        "-map_metadata", "-1",
+        "-codec:a", "libmp3lame",
+        "-q:a", "2",
+        str(output)
+    ]
+
+    print("Re-encoding MP3...")
+    subprocess.run(command, check=True)
+
+    tags = ID3()
+
+    if args.artist:
+        tags.add(TPE1(encoding=3, text=args.artist))
+
+    if args.title:
+        tags.add(TIT2(encoding=3, text=args.title))
+
+    if args.image:
+        image, mime = check_image(args.image)
+        tags.add(APIC(
+            encoding=3,
+            mime=mime,
+            type=3,
+            desc="Cover",
+            data=image.read_bytes()
+        ))
+
+    if tags:
+        save_tags(output, tags)
+
+    print("Recode complete!")
+    print(f"Output directory: {output_dir}")
+    print(f"Output file: {output}")
+
+
+def main():
+    command = Path(sys.argv[0]).name
+
+    parser = argparse.ArgumentParser(
+        prog=command,
+        description="LAMER MP3 Toolkit"
+    )
+
+    if command == "mp3addartist":
+        parser.add_argument("mp3", help="Input MP3 file")
+        parser.add_argument("artist", help="Artist name")
+        action = add_artist
+
+    elif command == "mp3addtitle":
+        parser.add_argument("mp3", help="Input MP3 file")
+        parser.add_argument("title", help="Track title")
+        action = add_title
+
+    elif command == "mp3addimage":
+        parser.add_argument("mp3", help="Input MP3 file")
+        parser.add_argument("image", help="JPEG or PNG artwork")
+        action = add_image
+
+    elif command == "mp3recode":
+        parser.add_argument("mp3", help="Input MP3 file")
+        parser.add_argument("--artist", help="New artist")
+        parser.add_argument("--title", help="New title")
+        parser.add_argument("--image", help="JPEG or PNG artwork")
+        action = recode
+
+    else:
+        parser.error("Unknown toolkit command.")
+        return 2
+
+    args = parser.parse_args()
+
+    try:
+        action(args)
+        return 0
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        return 130
+    except Exception as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
